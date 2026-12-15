@@ -133,3 +133,32 @@ eval_run(bad_case=1)
 | 真实搜索 | 替换 `corpus.mock_search`（OQ-001，Tavily/Serper） |
 | 真实 LLM | `LUMINA_LLM_PROVIDER=openai` + 任意兼容端点 |
 | Postgres | `core/db.py` 单点替换，SQL 均为标准语法 |
+
+## 7. 技术选型：为什么不用 LangGraph 手写编排？
+
+这是本项目最常被追问的问题。结论先行：**LangGraph 是生产级多 Agent 编排的正确选择，本项目手写流水线是因为编排不是这个项目的主角——数据中台与评测中台才是。**
+
+### 7.1 四个理由
+
+| 理由 | 说明 |
+|---|---|
+| **轨迹粒度自己说了算** | 评测中台要求 `trace_steps` 逐步记录输入/输出/token/判定 meta（FR-AR-007）。走 LangGraph 需要经过它的 callback/tracing 体系绕一圈；手写循环的每个步骤天然是插桩点，护栏（guardrail）、验证（verify）的判定结果可直接写入轨迹 |
+| **零依赖、确定性可复现（NFR-001/006）** | 后端仅 3 个依赖（fastapi/uvicorn/pydantic），`pip install -r requirements.txt` 即跑；`task_seed = sha1(question+depth)` 驱动全流程随机流，同输入必同指标。LangGraph 带来的依赖链与版本演进对演示项目是净负担 |
+| **护栏要在固定点位接管执行流** | 红队模式要求：输入侧命中 → 短路出拦截报告；信源污染 → 在 verify 步骤拒绝该证据。这种「在指定状态点强制接管」的逻辑，直线状态机里是三行 if；在框架里则是对 interrupt/conditional edge 机制的逆向使用 |
+| **面试叙事：既懂框架，也懂框架底下** | 「读过 LangGraph 的 reducer/checkpointer/supervisor 设计，这里手写是因为 X」的说服力，高于单纯「我用了 LangGraph」。技术选型的对比能力本身就是高级岗位的考察点 |
+
+### 7.2 诚实的边界：哪些场景必须用框架
+
+本流水线是**无环直线 DAG**（plan → retrieve → verify → write → score），没有用到 LangGraph 的核心能力。以下场景手写轮子是错误选择，应当直接上框架：
+
+- **有环图**：反思、自我修正、条件重试等需要回到前序状态的拓扑
+- **Human-in-the-loop**：需要 checkpointer 持久化状态、支持中断/恢复/时间旅行
+- **复杂并行与状态合并**：多分支并发 + reducer 语义合并共享状态
+- **多 Agent supervisor 拓扑**：动态路由到不同子 Agent、跨 Agent 状态传递
+- **生产级容错**：流式输出、断点续跑、分布式执行
+
+### 7.3 演进路线（若项目需要）
+
+若后续增加循环拓扑（如「报告自检不通过 → 回到检索」的反思回路），评估两条路：
+① 手写状态机扩展为显式状态图（保持零依赖）；
+② 引入 LangGraph 作为**可插拔编排后端**，与手写流水线跑同一评测集做分对比——把「没用框架」升级为「主动做过技术选型对比」。该路线尚未立项，如需实施应在 PRD 变更登记表登记 CR 后进入里程碑排期。
