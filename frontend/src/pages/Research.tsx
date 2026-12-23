@@ -3,6 +3,7 @@ import { api, num, pick } from '../api/client';
 import type { Depth, ResearchTask, TaskMetrics, Trace } from '../api/types';
 import Badge, { statusLabel, statusTone } from '../components/Badge';
 import Markdown from '../components/Markdown';
+import ProviderBadge from '../components/ProviderBadge';
 import { ErrorState, InlineError, Loading, PageHeader, SectionTitle } from '../components/State';
 import TraceTimeline from '../components/TraceTimeline';
 
@@ -25,6 +26,13 @@ const SUB_WEIGHTS: Array<{
 ];
 
 const POLL_MS = 1200;
+
+/** composer 归因（CR-0009）→ 中文标签与色调 */
+const COMPOSER_META: Record<string, { label: string; tone: 'green' | 'blue' | 'amber' }> = {
+  llm: { label: 'LLM 合成', tone: 'green' },
+  template: { label: '模板合成', tone: 'blue' },
+  template_fallback: { label: '降级模板', tone: 'amber' },
+};
 
 function pct(v?: number) {
   return v === undefined ? '—' : `${(v * 100).toFixed(1)}%`;
@@ -242,6 +250,30 @@ export default function Research() {
               {detail.question && (
                 <div className="task-sub" style={{ marginBottom: 12 }}>
                   问题 · {detail.question} {detail.depth && <Badge tone="cyan">{detail.depth}</Badge>}
+                </div>
+              )}
+
+              {/* CR-0009 归因徽章：结构化展示（正文 report_md 已含 Provider 行，此处不重复） */}
+              {(detail.metrics?.provider || detail.metrics?.composer || detail.metrics?.planner) && (
+                <div className="badge-row">
+                  <span className="badge-row-label">生成链路</span>
+                  <ProviderBadge provider={detail.metrics?.provider} />
+                  {detail.metrics?.composer && (
+                    <Badge tone={COMPOSER_META[detail.metrics.composer]?.tone ?? 'gray'}>
+                      composer · {COMPOSER_META[detail.metrics.composer]?.label ?? detail.metrics.composer}
+                      <span style={{ opacity: 0.7, marginLeft: 5, fontFamily: 'var(--mono)', fontSize: 10.5 }}>
+                        {detail.metrics.composer}
+                      </span>
+                    </Badge>
+                  )}
+                  {detail.metrics?.planner && (
+                    <Badge tone="blue">
+                      planner
+                      <span style={{ opacity: 0.75, marginLeft: 5, fontFamily: 'var(--mono)', fontSize: 10.5 }}>
+                        {detail.metrics.planner}
+                      </span>
+                    </Badge>
+                  )}
                 </div>
               )}
 

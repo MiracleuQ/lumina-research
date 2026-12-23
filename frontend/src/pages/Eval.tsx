@@ -6,10 +6,12 @@ import type {
   EvalMetricsResponse,
   EvalReport,
   EvalRun,
+  ExperimentResult,
   MetricDef,
 } from '../api/types';
 import Badge from '../components/Badge';
-import { Empty, ErrorState, Loading, PageHeader, SectionTitle } from '../components/State';
+import ProviderBadge from '../components/ProviderBadge';
+import { Empty, ErrorState, InlineError, Loading, PageHeader, SectionTitle } from '../components/State';
 
 interface MetricCardData {
   key: string;
@@ -144,6 +146,30 @@ function ringColor(v: number) {
   return 'var(--red)';
 }
 
+/** 0~1 数值 → 两位小数，缺失显示 — */
+function pct(v?: number): string {
+  return typeof v === 'number' ? v.toFixed(2) : '—';
+}
+
+/** 一致率（FR-EP-008）阈值 0.80：≥ 绿 / < 红 / 缺失 中性 */
+function agreeClass(v?: number): string {
+  if (typeof v !== 'number') return '';
+  return v >= 0.8 ? 'ok' : 'bad';
+}
+
+function agreeHint(v?: number): string {
+  if (typeof v !== 'number') return '一致率未返回';
+  return v >= 0.8 ? '对齐达标 · 阈值 ≥ 0.80' : '低于阈值 0.80 · 需校准裁判';
+}
+
+const AB_METRIC_LABEL: Record<string, string> = {
+  grs: 'GRS 综合分',
+  grounding: '引用支撑',
+  fact_consistency: '事实一致性',
+  evidence_recall: '证据召回',
+  coverage: '问题覆盖',
+};
+
 export default function Eval() {
   const [metrics, setMetrics] = useState<MetricCardData[]>([]);
   const [metricsError, setMetricsError] = useState('');
@@ -158,12 +184,21 @@ export default function Eval() {
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState('');
 
+  const [judgeOpen, setJudgeOpen] = useState(false);
+
   const [showLaunch, setShowLaunch] = useState(false);
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [datasetId, setDatasetId] = useState('');
   const [versions, setVersions] = useState<DatasetVersion[]>([]);
   const [versionId, setVersionId] = useState('');
   const [label, setLabel] = useState('');
+
+  // A/B 实验（FR-EP-011 / CR-0009 ⑤）
+  const [expA, setExpA] = useState('');
+  const [expB, setExpB] = useState('');
+  const [expLoading, setExpLoading] = useState(false);
+  const [expError, setExpError] = useState('');
+  const [expResult, setExpResult] = useState<ExperimentResult | null>(null);
   const [launching, setLaunching] = useState(false);
   const [launchMsg, setLaunchMsg] = useState('');
 
@@ -241,6 +276,33 @@ export default function Eval() {
     }
   };
 
+  /** A/B 实验：同评测集两配置对比（FR-EP-011） */
+  const runExperiment = async () => {
+    if (!expA || !expB) {
+      setExpError('请选择 Run A 与 Run B');
+      return;
+    }
+    if (expA === expB) {
+      setExpError('Run A 与 Run B 不能是同一次运行');
+      return;
+    }
+    setExpLoading(true);
+    setExpError('');
+    setExpResult(null);
+    try {
+      setExpResult(
+        await api.post<ExperimentResult>('/eval/experiments', {
+          run_a_id: expA,
+          run_b_id: expB,
+        }),
+      );
+    } catch (e) {
+      setExpError(e instanceof Error ? e.message : 'A/B 对比失败');
+    } finally {
+      setExpLoading(false);
+    }
+  };
+
   const launch = async () => {
     if (!versionId) {
       setLaunchMsg('请选择数据集版本');
@@ -271,6 +333,7 @@ export default function Eval() {
   const thresholds = report?.thresholds;
   const lineage = report?.lineage;
   const ds = lineage?.dataset;
+  const judge = vm?.judge;
 
   const grs = typeof vm?.grs === 'number' ? vm.grs : 0;
   const asrMax = thresholds?.asr_max ?? 0.05;
@@ -413,6 +476,7 @@ export default function Eval() {
                   <th>运行 ID</th>
                   <th>数据集版本</th>
                   <th>标签</th>
+                  <th>Provider</th>
                   <th>GRS</th>
                   <th>状态</th>
                   <th>时间</th>
@@ -435,6 +499,9 @@ export default function Eval() {
                       <td className="mono">{dsLabel}</td>
                       <td>{r.label ? <span className="tag tag-purple">{r.label}</span> : '—'}</td>
                       <td>
+                        <ProviderBadge provider={r.metrics?.provider} fallback="—" />
+                      </td>
+                      <td>
                         {g === null ? (
                           '—'
                         ) : (
@@ -456,6 +523,162 @@ export default function Eval() {
           </div>
         )}
       </div>
+
+      <SectionTitle
+        title="A/B 实验对比"
+        extra={<span style={{ fontSize: 12, color: 'var(--muted)' }}>FR-EP-011 · Mock vs Real / Prompt A vs B</span>}
+      />
+      <div className="card composer">
+        <div className="grid grid-2">
+          <div className="field">
+            <label className="field-label">Run A · 基准</label>
+            <select
+              className="select"
+              value={expA}
+              onChange={(e) => {
+                setExpA(e.target.value);
+                setExpError('');
+              }}
+            >
+              <option value="">选择运行…</option>
+              {runs.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.label ? `${r.label} · ` : ''}
+                  {r.id}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label className="field-label">Run B · 对比</label>
+            <select
+              className="select"
+              value={expB}
+              onChange={(e) => {
+                setExpB(e.target.value);
+                setExpError('');
+              }}
+            >
+              <option value="">选择运行…</option>
+              {runs.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.label ? `${r.label} · ` : ''}
+                  {r.id}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="composer-actions">
+          <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+            同评测集两配置逐指标对比，输出 Δ、胜负计数与总体结论
+            {runs.length < 2 ? '（至少需要两次评测运行）' : ''}
+          </span>
+          <button
+            className="btn btn-primary"
+            onClick={() => void runExperiment()}
+            disabled={expLoading || runs.length < 2}
+          >
+            {expLoading ? '对比中…' : '发起 A/B 对比'}
+          </button>
+        </div>
+        {expError && <InlineError message={expError} />}
+      </div>
+
+      {expResult && (
+        <div className="card" style={{ marginTop: 16 }}>
+          <div className="ab-head">
+            <div className="ab-run a">
+              <div>
+                <div className="ab-id">{expResult.run_a?.id ?? '—'}</div>
+                <div className="ab-meta">
+                  {expResult.run_a?.label ?? '未命名标签'}
+                  {expResult.run_a?.created_at ? ` · ${expResult.run_a.created_at}` : ''}
+                </div>
+              </div>
+              <span className="ab-tag">RUN A</span>
+            </div>
+            <div className="ab-run b">
+              <div>
+                <div className="ab-id">{expResult.run_b?.id ?? '—'}</div>
+                <div className="ab-meta">
+                  {expResult.run_b?.label ?? '未命名标签'}
+                  {expResult.run_b?.created_at ? ` · ${expResult.run_b.created_at}` : ''}
+                </div>
+              </div>
+              <span className="ab-tag">RUN B</span>
+            </div>
+          </div>
+
+          <div className="ab-wins">
+            <div className="ab-win a">
+              <b>{expResult.wins?.a ?? 0}</b>
+              <span>A 胜</span>
+            </div>
+            <div className="ab-win b">
+              <b>{expResult.wins?.b ?? 0}</b>
+              <span>B 胜</span>
+            </div>
+            <div className="ab-win tie">
+              <b>{expResult.wins?.tie ?? 0}</b>
+              <span>持平</span>
+            </div>
+          </div>
+
+          <div className="ab-conclusion">
+            <Badge tone="cyan">结论</Badge>
+            <b>{expResult.conclusion || '—'}</b>
+          </div>
+
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>指标</th>
+                  <th>Run A</th>
+                  <th>Run B</th>
+                  <th>Δ（B − A）</th>
+                  <th>胜负</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(expResult.comparisons ?? []).map((c) => (
+                  <tr key={c.metric}>
+                    <td className="primary">{AB_METRIC_LABEL[c.metric] ?? c.metric}</td>
+                    <td className="mono">{pct(c.run_a)}</td>
+                    <td className="mono">{pct(c.run_b)}</td>
+                    <td
+                      className={`mono ${c.delta > 0 ? 'delta-pos' : c.delta < 0 ? 'delta-neg' : 'delta-zero'}`}
+                    >
+                      {c.delta > 0 ? '+' : ''}
+                      {c.delta.toFixed(4)}
+                    </td>
+                    <td>
+                      {c.winner === 'a' ? (
+                        <Badge tone="cyan">A 胜</Badge>
+                      ) : c.winner === 'b' ? (
+                        <Badge tone="amber">B 胜</Badge>
+                      ) : (
+                        <Badge tone="gray">持平</Badge>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {(expResult.comparisons?.length ?? 0) === 0 && (
+                  <tr>
+                    <td colSpan={5}>
+                      <div className="state-block state-empty">两次运行没有可对比的指标</div>
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {expResult.note && <p className="ab-note" style={{ marginTop: 12 }}>{expResult.note}</p>}
+        </div>
+      )}
 
       <SectionTitle title="评测报告" />
       {!selectedRun && (
@@ -510,6 +733,10 @@ export default function Eval() {
                 <div className="grs-meta-line">
                   <span>标签</span>
                   <b>{report.label ?? '—'}</b>
+                </div>
+                <div className="grs-meta-line">
+                  <span>Provider</span>
+                  <ProviderBadge provider={vm?.provider} />
                 </div>
                 <div className="grs-meta-line">
                   <span>目标 / 护栏</span>
@@ -586,6 +813,116 @@ export default function Eval() {
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            {/* LLM-as-Judge（FR-EP-007 真调用 / FR-EP-008 一致率，CR-0009） */}
+            <div className="card">
+              <div className="section-title" style={{ margin: '0 0 14px' }}>
+                <h2>LLM-as-Judge 裁判判定</h2>
+                {judge ? (
+                  <ProviderBadge provider={judge.provider} fallback={vm?.provider} />
+                ) : (
+                  <Badge tone="gray">未启用</Badge>
+                )}
+              </div>
+
+              {!judge ? (
+                <div className="state-block state-empty" style={{ padding: '26px 12px' }}>
+                  Mock 运行不产生裁判调用 —— 仅真实 Provider 启用 LLM-as-Judge 真调用（FR-EP-007）
+                </div>
+              ) : (
+                <>
+                  <table className="judge-table">
+                    <thead>
+                      <tr>
+                        <th>指标口径</th>
+                        <th>规则口径</th>
+                        <th>裁判口径</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>引用支撑 Grounding</td>
+                        <td>{pct(vm?.grounding)}</td>
+                        <td>{pct(judge.judge_grounding)}</td>
+                      </tr>
+                      <tr>
+                        <td>事实一致性 Fact</td>
+                        <td>{pct(vm?.fact_consistency)}</td>
+                        <td>{pct(judge.judge_fact_consistency)}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+
+                  <div className="agree-grid">
+                    <div className={`agree-card ${agreeClass(judge.agreement?.grounding_rule_vs_judge)}`}>
+                      <div className="agree-label">一致率 · Grounding（规则 vs 裁判）</div>
+                      <div className="agree-value">{pct(judge.agreement?.grounding_rule_vs_judge)}</div>
+                      <div className="agree-hint">{agreeHint(judge.agreement?.grounding_rule_vs_judge)}</div>
+                    </div>
+                    <div className={`agree-card ${agreeClass(judge.agreement?.fact_rule_vs_judge)}`}>
+                      <div className="agree-label">一致率 · Fact（规则 vs 裁判）</div>
+                      <div className="agree-value">{pct(judge.agreement?.fact_rule_vs_judge)}</div>
+                      <div className="agree-hint">{agreeHint(judge.agreement?.fact_rule_vs_judge)}</div>
+                    </div>
+                  </div>
+
+                  <div className="kv" style={{ marginTop: 14 }}>
+                    <div className="kv-item">
+                      <div className="k">裁判配置</div>
+                      <div className="v">{judge.config ?? '—'}</div>
+                    </div>
+                    <div className="kv-item">
+                      <div className="k">判定样本</div>
+                      <div className="v">{judge.samples_judged ?? 0}</div>
+                    </div>
+                    <div className="kv-item">
+                      <div className="k">判定 Claim 数</div>
+                      <div className="v">{judge.claims_judged ?? 0}</div>
+                    </div>
+                    <div className="kv-item">
+                      <div className="k">裁判错误</div>
+                      <div className="v" style={{ color: judge.errors ? 'var(--red)' : 'var(--green)' }}>
+                        {judge.errors ?? 0}
+                      </div>
+                    </div>
+                  </div>
+
+                  {(judge.per_sample?.length ?? 0) > 0 && (
+                    <div style={{ marginTop: 14 }}>
+                      <button className="btn btn-ghost btn-sm" onClick={() => setJudgeOpen((v) => !v)}>
+                        {judgeOpen
+                          ? '收起逐样本明细 ▲'
+                          : `逐样本裁判明细（${judge.per_sample?.length ?? 0}）▼`}
+                      </button>
+                      {judgeOpen && (
+                        <div className="samples-wrap" style={{ marginTop: 10 }}>
+                          <table className="judge-table">
+                            <thead>
+                              <tr>
+                                <th>样本</th>
+                                <th>Judge Grounding</th>
+                                <th>Judge Fact</th>
+                                <th>Claims</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(judge.per_sample ?? []).map((s) => (
+                                <tr key={s.sample_id}>
+                                  <td style={{ fontFamily: 'var(--mono)' }}>{s.sample_id}</td>
+                                  <td>{pct(s.judge_grounding)}</td>
+                                  <td>{pct(s.judge_fact_consistency)}</td>
+                                  <td>{s.claims_judged}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
             <div className="card">
               <div className="section-title" style={{ margin: '0 0 14px' }}>
                 <h2>数据血缘</h2>

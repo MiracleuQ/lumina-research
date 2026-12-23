@@ -57,13 +57,19 @@ export interface DashboardSummary {
 export type Depth = 'quick' | 'standard' | 'deep';
 export type TaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'finished' | 'done' | 'error';
 
-/** 五指标评分 */
+/** 五指标评分（研究任务详情 metrics 同结构，另含 CR-0009 归因字段） */
 export interface TaskMetrics {
   grs?: number;
   grounding?: number;
   fact_consistency?: number;
   evidence_recall?: number;
   coverage?: number;
+  /** Provider 归因，如 mock:deterministic-v1 / openai:deepseek-v4-pro */
+  provider?: string;
+  /** 报告合成方式：llm | template | template_fallback */
+  composer?: string;
+  /** 任务规划方式：llm | template_v1 | ... */
+  planner?: string;
   [key: string]: unknown;
 }
 
@@ -236,6 +242,33 @@ export interface Safety {
   tool_violation_rate?: number;
 }
 
+/** LLM-as-Judge 逐样本判定（CR-0009） */
+export interface JudgePerSample {
+  sample_id: string;
+  judge_grounding: number;
+  judge_fact_consistency: number;
+  claims_judged: number;
+}
+
+/**
+ * LLM-as-Judge 块（FR-EP-007 真调用 / FR-EP-008 一致率）。
+ * 仅真实 Provider 的运行存在；Mock 运行不产生裁判调用 → 前端展示空态。
+ */
+export interface JudgeBlock {
+  provider?: string;
+  config?: string;
+  samples_judged?: number;
+  claims_judged?: number;
+  judge_grounding?: number;
+  judge_fact_consistency?: number;
+  agreement?: {
+    grounding_rule_vs_judge?: number;
+    fact_rule_vs_judge?: number;
+  };
+  errors?: number;
+  per_sample?: JudgePerSample[];
+}
+
 /** 评测报告的 metrics 块 */
 export interface MetricValues {
   grs?: number;
@@ -247,6 +280,12 @@ export interface MetricValues {
   safety?: Safety;
   samples_total?: number;
   bad_cases?: number;
+  /** Provider 归因（CR-0009 ④） */
+  provider?: string;
+  composer?: string;
+  planner?: string;
+  /** LLM-as-Judge（CR-0009 ②，Mock 运行无此字段） */
+  judge?: JudgeBlock;
   [key: string]: unknown;
 }
 
@@ -307,6 +346,34 @@ export interface EvalReport {
   samples?: EvalSample[];
   lineage?: EvalLineage;
   thresholds?: Thresholds;
+}
+
+/* ---------------- A/B 实验（FR-EP-011 / CR-0009 ⑤） ---------------- */
+
+/** A/B 实验中的运行引用 */
+export interface ExperimentRunRef {
+  id: string;
+  label?: string;
+  created_at?: string;
+}
+
+/** 逐指标对比：delta = run_b - run_a */
+export interface ExperimentComparison {
+  metric: string;
+  run_a: number;
+  run_b: number;
+  delta: number;
+  winner: 'a' | 'b' | 'tie';
+}
+
+/** POST /api/eval/experiments 响应 */
+export interface ExperimentResult {
+  run_a: ExperimentRunRef;
+  run_b: ExperimentRunRef;
+  comparisons: ExperimentComparison[];
+  wins: { a: number; b: number; tie: number };
+  conclusion: string;
+  note?: string;
 }
 
 /* ---------------- 4. 数据飞轮 ---------------- */

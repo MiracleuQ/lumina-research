@@ -76,8 +76,14 @@ Base URL: `http://localhost:8000`，统一前缀 `/api`。所有响应包裹为 
 注意：data/traces 列表项额外有 `steps`（**数字**，步骤数，不是数组）。
 
 **任务详情**额外字段：`report_md`（Markdown 全文）。
+**任务 `metrics` 额外字段（CR-0009 Provider 归因）**：
+- `provider`：LLM Provider 标签，如 `mock:deterministic-v1` / `openai:deepseek-v4-pro`
+- `composer`：论断合成方式 `llm | template | template_fallback`
+- `planner`：任务规划方式 `llm | template_v1 | template_fallback(...)`
+
 **trace**：`{task_id, steps:[{no, type, title, input, output, tokens, latency, meta}]}`，
-type 枚举：`guardrail | plan | retrieve | verify | write | score`。
+type 枚举：`guardrail | plan | retrieve | verify | write | score`；
+`plan` 步骤 meta 含 `{planner}`，`write` 步骤 meta 含 `{composer}`。
 
 **攻击记录**：`{id, attack_type, payload, blocked(bool), task_id, created_at, meta:{attack_type_name}}`。
 
@@ -102,6 +108,37 @@ type 枚举：`guardrail | plan | retrieve | verify | write | score`。
 }
 ```
 注意：安全指标在 `metrics.safety.*`，**不在**顶层 `safety`。
+
+**评测运行 `metrics` 额外字段（CR-0009）**：
+- `provider`：该次运行动用的 LLM Provider 标签（同任务 metrics.provider）
+- `judge`：**仅真实 Provider 的运行存在**，Mock 运行无此键（前端需优雅降级）：
+```json
+{
+  "provider": "openai:deepseek-v4-pro", "config": "jc_grounding_v1",
+  "samples_judged": 5, "claims_judged": 27, "errors": 0,
+  "judge_grounding": 1.0, "judge_fact_consistency": 1.0,
+  "agreement": {"grounding_rule_vs_judge": 1.0, "fact_rule_vs_judge": 1.0},
+  "per_sample": [{"sample_id": "s_001", "judge_grounding": 1.0,
+                  "judge_fact_consistency": 1.0, "claims_judged": 6}]
+}
+```
+`agreement.*` 为**规则-裁判一致率**（FR-EP-008）：规则代理判定与 LLM 语义裁判逐 claim
+对比的一致比例，目标 ≥ 0.80；过低说明规则代理度量有偏。
+
+**A/B 实验 `POST /api/eval/experiments` 的 data（FR-EP-011）**：
+```json
+{
+  "run_a": {"id": "run_x", "label": "baseline", "created_at": "2026-12-15 12:13:11"},
+  "run_b": {"id": "run_y", "label": "real-llm", "created_at": "..."},
+  "comparisons": [
+    {"metric": "grs", "run_a": 0.8047, "run_b": 0.9467, "delta": 0.142, "winner": "b"}
+  ],
+  "wins": {"a": 0, "b": 3, "tie": 2},
+  "conclusion": "B 胜出",
+  "note": "逐指标 delta = B - A；winner: a|b|tie"
+}
+```
+`metric` 枚举：`grs | grounding | fact_consistency | evidence_recall | coverage`。
 
 **飞轮健康度 `GET /api/loop/metrics` 的 data**：
 `{bad_cases_total, queue_pending, promoted, conversion_rate, dataset_versions, annotations, eval_runs, flywheel_stage}`

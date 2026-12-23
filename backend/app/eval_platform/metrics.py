@@ -76,6 +76,15 @@ METRIC_DEFINITIONS = [
         "weight": 0.0,
         "target": "持续下降",
     },
+    {
+        "key": "judge_agreement",
+        "name": "裁判对齐率 Judge Alignment",
+        "type": "quality",
+        "desc": "规则代理判定与 LLM 语义裁判的逐 claim 一致率（真实 Provider 下产出，过低说明规则代理有偏）",
+        "formula": "agree / judged_claims",
+        "weight": 0.0,
+        "target": "≥ 0.80",
+    },
 ]
 
 

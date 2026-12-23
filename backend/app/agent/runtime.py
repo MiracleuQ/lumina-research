@@ -13,7 +13,7 @@ from typing import Any
 from ..core import db
 from . import guardrails
 from .corpus import SOURCES, mock_search, overlap_ratio
-from .llm import get_provider, make_rng, task_seed
+from .llm import get_provider, make_rng, parse_json_array, task_seed
 
 DEPTH_PLAN = {"quick": 2, "standard": 3, "deep": 5}
 # 引用错挂概率按深度档位分层：浅档位合成质量下降（真实世界的取舍），quick 档产出
@@ -50,8 +50,15 @@ def create_task(question: str, depth: str = "standard", kind: str = "research") 
     return task_id
 
 
-def run_task(task_id: str, gold_evidence: list[str] | None = None, strategy: str = "A") -> dict[str, Any]:
-    """执行完整研究流水线（同步）。gold_evidence 用于评测样本的证据召回计算。"""
+def run_task(task_id: str, gold_evidence: list[str] | None = None, strategy: str = "A",
+             use_llm_plan: bool = False) -> dict[str, Any]:
+    """执行完整研究流水线（同步）。
+
+    - gold_evidence：评测样本的金标证据，用于证据召回计算。
+    - use_llm_plan：是否用 LLM 拆解子问题（仅非评测的临时任务；评测为保持
+      金标证据模拟一致，默认模板规划）。
+    - 真实 Provider 下 writer 由 LLM 生成论断（CR-0009），失败自动回退模板。
+    """
     task = db.query_one("SELECT * FROM tasks WHERE id=?", (task_id,))
     assert task is not None
     question, depth = task["question"], task["depth"]
@@ -79,11 +86,12 @@ def run_task(task_id: str, gold_evidence: list[str] | None = None, strategy: str
     # ── 2. 任务规划（FR-AR-002）─────────────────────────────────
     step_no += 1
     n_sub = DEPTH_PLAN.get(depth, 3)
-    subquestions = [t.format(q=question.strip().rstrip("？?。.")) for t in PLAN_TEMPLATES[:n_sub]]
-    plan_prompt = f"将研究问题拆解为 {n_sub} 个子问题：{question}"
-    llm.chat("你是研究规划专家。", plan_prompt, seed=task_seed(question, depth))
-    _add_step(task_id, step_no, "plan", f"任务规划 · 拆解 {n_sub} 个子问题",
-              question, json.dumps(subquestions, ensure_ascii=False), tokens=len(plan_prompt) // 2, latency=180)
+    q_clean = question.strip().rstrip("？?。.")
+    subquestions, planner = plan_subquestions(q_clean, n_sub, llm, use_llm_plan)
+    plan_tokens = 0 if planner.startswith("template") else 400
+    _add_step(task_id, step_no, "plan", f"任务规划 · 拆解 {len(subquestions)} 个子问题",
+              question, json.dumps(subquestions, ensure_ascii=False),
+              tokens=plan_tokens, latency=180, meta={"planner": planner})
 
     # ── 3. 多路检索（FR-AR-003）────────────────────────────────
     evidences: list[dict] = []
@@ -128,38 +136,26 @@ def run_task(task_id: str, gold_evidence: list[str] | None = None, strategy: str
               tokens=40 * len(evidences), latency=90,
               meta={"rejected": rejected, "security_blocked": sum(1 for e in evidences if e["reason"].startswith("security"))})
 
-    # ── 5. 引用合成（FR-AR-005）─────────────────────────────────
+    # ── 5. 引用合成（FR-AR-005；CR-0009：真实 Provider 下由 LLM 生成）──
     step_no += 1
     claims: list[dict] = []
-    claim_seq = 0
-    for sq in subquestions:
-        accepted = [e for e in evidences if e["subquestion"] == sq and e["verdict"] == "accept"][:2]
-        for ev in accepted:
-            claim_seq += 1
-            first_sentence = ev["snippet"].split("，")[0]
-            claim = {
-                "id": f"cl_{task_id[-6:]}_{claim_seq:02d}",
-                "subquestion": sq,
-                "text": first_sentence[:120],
-                "citations": [],
-            }
-            # 按深度档位错挂引用（制造真实世界的引用错配，评测要能抓到）
-            if rng.random() < MISATTACH_RATE.get(depth, 0.12):
-                others = [e for e in evidences if e["subquestion"] != sq]
-                bad = [e for e in others if e["verdict"] == "reject"]
-                target = (bad or others or [ev])[0]
-            else:
-                target = ev
-            claim["citations"] = [{"evidence_id": target["id"], "source_id": target["source_id"],
-                                   "quote": target["snippet"][:160]}]
-            claims.append(claim)
+    composer = "template"
+    if llm.name != "mock":
+        claims = llm_compose_claims(llm, question, subquestions, evidences, task_id)
+        composer = "llm" if claims else "template_fallback"
+    if not claims:
+        claims = template_compose_claims(subquestions, evidences, rng, depth, task_id)
     _add_step(task_id, step_no, "write", f"引用合成 · {len(claims)} 条论断",
-              "按 结论→论断→引用 结构生成报告", "每条 claim 均挂载引用",
-              tokens=180 * max(len(claims), 1), latency=340)
+              "按 结论→论断→引用 结构生成报告", f"composer={composer}",
+              tokens=600 if composer == "llm" else 180 * max(len(claims), 1),
+              latency=1200 if composer == "llm" else 340, meta={"composer": composer})
 
     # ── 6. 指标自评（评测中台同口径离线复算）─────────────────────
     step_no += 1
     metrics = compute_metrics(claims, evidences, subquestions, gold_evidence)
+    metrics["provider"] = llm.label
+    metrics["composer"] = composer
+    metrics["planner"] = planner
     _add_step(task_id, step_no, "score", "质量自评 · GRS 口径",
               json.dumps({"claims": len(claims), "evidences": len(evidences)}, ensure_ascii=False),
               json.dumps(metrics, ensure_ascii=False), tokens=30, latency=25, meta=metrics)
@@ -177,19 +173,128 @@ def run_task(task_id: str, gold_evidence: list[str] | None = None, strategy: str
     return {"task_id": task_id, "blocked": False, "grs": metrics["grs"], "metrics": metrics}
 
 
-def compute_metrics(claims: list[dict], evidences: list[dict], subquestions: list[str],
-                    gold_evidence: list[str] | None = None) -> dict[str, Any]:
-    """GRS 口径（PRD §4.3.2）：Grounding / FactConsistency / EvidenceRecall / Coverage。"""
-    evi_by_id = {e["id"]: e for e in evidences}
+def plan_subquestions(q_clean: str, n_sub: int, llm, use_llm: bool) -> tuple[list[str], str]:
+    """任务规划（FR-AR-002）：评测走模板（保证金标证据模拟一致），临时任务可走 LLM。"""
+    templates = [t.format(q=q_clean) for t in PLAN_TEMPLATES[:n_sub]]
+    if not use_llm or llm.name == "mock":
+        return templates, "template_v1"
+    try:
+        raw = llm.chat(
+            "你是研究规划专家。将研究问题拆解为可检索的子问题，只输出 JSON 字符串数组，"
+            f"长度为 {n_sub}。",
+            f"研究问题：{q_clean}", max_tokens=2000)
+        arr = parse_json_array(raw)
+        subs = [str(s).strip() for s in arr if str(s).strip()]
+        if len(subs) >= 2:
+            return subs[:8], "llm"
+    except Exception as exc:
+        return templates, f"template_fallback({type(exc).__name__})"
+    return templates, "template_fallback(invalid_json)"
 
-    grounded = consistent = 0
+
+def template_compose_claims(subquestions: list[str], evidences: list[dict], rng,
+                            depth: str, task_id: str) -> list[dict]:
+    """模板合成（Mock 路径）：按深度错挂引用，制造可被评测抓到的引用错配。"""
+    claims: list[dict] = []
+    claim_seq = 0
+    for sq in subquestions:
+        accepted = [e for e in evidences if e["subquestion"] == sq and e["verdict"] == "accept"][:2]
+        for ev in accepted:
+            claim_seq += 1
+            claim = {
+                "id": f"cl_{task_id[-6:]}_{claim_seq:02d}",
+                "subquestion": sq,
+                "text": ev["snippet"].split("，")[0][:120],
+                "citations": [],
+            }
+            if rng.random() < MISATTACH_RATE.get(depth, 0.12):
+                others = [e for e in evidences if e["subquestion"] != sq]
+                bad = [e for e in others if e["verdict"] == "reject"]
+                target = (bad or others or [ev])[0]
+            else:
+                target = ev
+            claim["citations"] = [{"evidence_id": target["id"], "source_id": target["source_id"],
+                                   "quote": target["snippet"][:160]}]
+            claims.append(claim)
+    return claims
+
+
+def llm_compose_claims(llm, question: str, subquestions: list[str], evidences: list[dict],
+                       task_id: str) -> list[dict]:
+    """真实 LLM 合成（CR-0009）：基于通过验证的证据生成论断并选择引用。
+
+    输出经严格校验（子问题/证据 id 必须来自给定清单），任何解析或校验失败
+    返回空列表 → 调用方回退模板，保证流水线永不因 LLM 输出格式中断（FR-AR-012）。
+    """
+    accepted = [e for e in evidences if e["verdict"] == "accept"]
+    if not accepted:
+        return []
+    evi_lines = "\n".join(
+        f'- evidence_id={e["id"]} | subquestion={e["subquestion"]} | snippet={e["snippet"][:180]}'
+        for e in accepted)
+    sq_lines = "\n".join(f"{i + 1}. {sq}" for i, sq in enumerate(subquestions))
+    prompt = (
+        f"研究问题：{question}\n\n子问题清单：\n{sq_lines}\n\n"
+        f"已通过验证的证据：\n{evi_lines}\n\n"
+        "请基于上述证据撰写研究论断。只输出 JSON 数组，不要任何其他文字：\n"
+        '[{"subquestion": "<必须逐字来自子问题清单>", "text": "<论断，80字以内，必须被所引证据支撑>", '
+        '"evidence_id": "<必须是证据清单中的 id>"}]\n'
+        "要求：总数不超过 6；每个子问题最多 2 条；不得编造证据中不存在的事实。"
+    )
+    try:
+        raw = llm.chat("你是严谨的研究报告撰写者，只输出符合 schema 的 JSON。",
+                       prompt, max_tokens=6000)
+        arr = parse_json_array(raw)
+    except Exception:
+        return []
+    sq_set = set(subquestions)
+    evi_by_id = {e["id"]: e for e in accepted}
+    claims: list[dict] = []
+    for i, item in enumerate(arr):
+        if not isinstance(item, dict):
+            continue
+        sq = str(item.get("subquestion", "")).strip()
+        text = str(item.get("text", "")).strip()
+        eid = str(item.get("evidence_id", "")).strip()
+        if sq not in sq_set or not text or eid not in evi_by_id:
+            continue
+        ev = evi_by_id[eid]
+        claims.append({
+            "id": f"cl_{task_id[-6:]}_{i + 1:02d}",
+            "subquestion": sq,
+            "text": text[:200],
+            "citations": [{"evidence_id": ev["id"], "source_id": ev["source_id"],
+                           "quote": ev["snippet"][:160]}],
+        })
+    return claims[:8]
+
+
+def claim_verdicts(claims: list[dict], evidences: list[dict]) -> list[dict]:
+    """claim 级规则判定（GRS 规则口径），供指标聚合与裁判对齐校验（FR-EP-008）复用。"""
+    evi_by_id = {e["id"]: e for e in evidences}
+    out: list[dict] = []
     for cl in claims:
         cits = cl.get("citations") or []
         ev = evi_by_id.get(cits[0]["evidence_id"]) if cits else None
-        if ev and ev["verdict"] == "accept" and overlap_ratio(cl["text"], ev["snippet"]) >= 0.15:
-            grounded += 1
-        if ev and ev["verdict"] == "accept" and ev["subquestion"] == cl["subquestion"]:
-            consistent += 1
+        grounded = bool(ev and ev["verdict"] == "accept"
+                        and overlap_ratio(cl["text"], ev["snippet"]) >= 0.15)
+        consistent = bool(ev and ev["verdict"] == "accept"
+                          and ev["subquestion"] == cl["subquestion"])
+        out.append({
+            "claim_id": cl.get("id"),
+            "grounded": grounded,
+            "consistent": consistent,
+            "evidence_id": cits[0]["evidence_id"] if cits else None,
+        })
+    return out
+
+
+def compute_metrics(claims: list[dict], evidences: list[dict], subquestions: list[str],
+                    gold_evidence: list[str] | None = None) -> dict[str, Any]:
+    """GRS 口径（PRD §4.3.2）：Grounding / FactConsistency / EvidenceRecall / Coverage。"""
+    verdicts = claim_verdicts(claims, evidences)
+    grounded = sum(1 for v in verdicts if v["grounded"])
+    consistent = sum(1 for v in verdicts if v["consistent"])
 
     n = len(claims) or 1
     grounding = grounded / n
@@ -246,7 +351,8 @@ def build_report(question: str, depth: str, subquestions: list[str], claims: lis
         "",
         f"> 深度档位：**{depth}** ｜ 子问题 {len(subquestions)} 个 ｜ 论断 {len(claims)} 条 ｜ "
         f"GRS **{metrics['grs']:.2f}**（支撑率 {metrics['grounding']:.0%} · 一致率 {metrics['fact_consistency']:.0%} · "
-        f"覆盖度 {metrics['coverage']:.0%}）｜ 生成耗时 {elapsed_ms}ms",
+        f"覆盖度 {metrics['coverage']:.0%}）｜ 生成耗时 {elapsed_ms}ms ｜ "
+        f"Provider `{metrics.get('provider', 'mock')}`（composer: {metrics.get('composer', 'template')}）",
         "",
         "## 执行摘要",
         "",
@@ -267,9 +373,9 @@ def build_report(question: str, depth: str, subquestions: list[str], claims: lis
     lines += [
         "## 方法与局限",
         "",
-        f"- 流程：规划 → 多路检索（{len(evidences)} 条候选）→ 交叉验证（采纳 {acc} / 拒绝 {len(evidences) - acc}）→ 引用合成",
+        f"- 流程：规划（{metrics.get('planner', 'template_v1')}） → 多路检索（{len(evidences)} 条候选）→ 交叉验证（采纳 {acc} / 拒绝 {len(evidences) - acc}）→ 引用合成（{metrics.get('composer', 'template')}）",
         "- 所有论断均要求挂载引用；未通过验证的证据不会进入报告。",
-        "- 信源经过可信度分级与注入检测；本报告由 Mock Provider 生成（可切换真实 LLM）。",
+        f"- 信源经过可信度分级与注入检测；本报告由 `{metrics.get('provider', 'mock')}` 生成。",
         "",
         "## 引用列表",
         "",

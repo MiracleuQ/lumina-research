@@ -75,12 +75,31 @@ npm run dev
 ```
 
 无需任何 API Key：默认使用确定性 Mock Provider（同输入同输出，指标可复现）。
-切换真实 LLM（任意 OpenAI 兼容端点，如 Ollama）：
+
+### 真实 LLM 模式（CR-0009）
+
+任意 OpenAI 兼容端点（DeepSeek / Ollama / vLLM…），仅标准库 urllib 实现，零新增依赖：
 
 ```bash
+# Windows CMD
 set LUMINA_LLM_PROVIDER=openai
-set LUMINA_OPENAI_BASE_URL=http://localhost:11434/v1
-set LUMINA_OPENAI_MODEL=qwen2.5:7b
+set LUMINA_OPENAI_BASE_URL=https://api.deepseek.com/v1   # 缺省即此值
+set LUMINA_OPENAI_API_KEY=sk-...                          # 缺省回退 ANTHROPIC_API_KEY
+set LUMINA_OPENAI_MODEL=deepseek-v4-pro                   # 缺省回退 ANTHROPIC_MODEL
+
+# PowerShell
+$env:LUMINA_LLM_PROVIDER="openai"   # 其余同名环境变量
+```
+
+真实模式下：任务规划（planner）与论断合成（composer）由 LLM 执行、评测额外触发
+**LLM-as-Judge** 裁判与**规则-裁判一致率**、运行记录 Provider 归因，可对同评测集发起
+Mock vs Real 的 A/B 实验。无 Key 时自动降级 Mock 并打印提示，链路永不中断（FR-AR-012）。
+
+验证脚本（在 `backend/` 下执行，需真实 Key）：
+
+```bash
+python scripts/verify_real_llm.py    # 单任务：LLM 规划 + LLM 合成，~40s
+python scripts/verify_real_eval.py   # 全量评测 + LLM 裁判 + A/B 实验，~7min，<1 元
 ```
 
 ### 跑测试
@@ -89,6 +108,9 @@ set LUMINA_OPENAI_MODEL=qwen2.5:7b
 cd backend
 python tests/test_smoke.py   # 全链路冒烟：运行时→数据中台→评测→飞轮
 ```
+
+> Windows 提示：npm 若被执行策略拦截，请用 `npm.cmd run dev` / `npm.cmd run build`；
+> Python 脚本输出中文乱码时设 `PYTHONIOENCODING=utf-8`。
 
 ## 页面导览
 
@@ -121,8 +143,9 @@ python tests/test_smoke.py   # 全链路冒烟：运行时→数据中台→评�
 ## 路线图
 
 - [x] **v0.1 M0** 骨架立项 + PRD + 变更机制
-- [x] **v0.2 M1** 四模块铺开 + Mock 全链路可跑（当前）
-- [ ] **v0.3 M2** 标注工作台、裁判对齐校验、红队批量评测、证据快照
+- [x] **v0.2 M1** 四模块铺开 + Mock 全链路可跑
+- [x] **v0.2.1** CR-0009 真实 LLM 可信度补强：LLM 生成/裁判、规则-裁判一致率、Mock vs Real A/B
+- [ ] **v0.3 M2** 标注工作台、红队批量评测、证据快照
 - [ ] **v0.4 M3** A/B 显著性检验、回归检测、飞轮健康度看板
 - [ ] **v1.0 M4** 演示打磨 + 作品集叙事材料
 

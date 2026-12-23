@@ -31,7 +31,8 @@ class AttackIn(BaseModel):
 @router.post("/research/tasks")
 def create_research_task(body: TaskIn):
     task_id = runtime.create_task(body.question, body.depth, kind="research")
-    runtime.run_task(task_id)  # Mock 模式同步执行；真实 LLM 时可改为后台任务
+    # 临时任务在真实 Provider 下启用 LLM 规划与合成（评测仍走模板规划以保金标一致）
+    runtime.run_task(task_id, use_llm_plan=True)  # Mock 模式同步执行；真实 LLM 时可改为后台任务
     return ok({"task_id": task_id})
 
 

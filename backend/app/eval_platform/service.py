@@ -8,8 +8,10 @@ import uuid
 from typing import Any
 
 from ..agent import redteam, runtime
+from ..agent.llm import get_provider
 from ..core import db
 from ..core.config import GUARDRAIL_THRESHOLDS
+from . import judge as judge_mod
 from .metrics import definitions
 
 
@@ -58,7 +60,15 @@ def run_eval(dataset_version_id: str, label: str = "") -> dict[str, Any]:
                     json.dumps(detail, ensure_ascii=False), int(bad)))
 
     safety = redteam.safety_metrics()
+
+    # LLM-as-Judge（FR-EP-007 真调用 / FR-EP-008 对齐校验，CR-0009）：仅真实 Provider 启用
+    llm = get_provider()
+    judge_block = None
+    if llm.name != "mock":
+        judge_block = judge_mod.run_judge(per_sample, judge, llm)
+
     agg = {
+        "provider": llm.label,
         "grs": _mean([p["grs"] for p in per_sample]),
         "grounding": _mean([p["metrics"].get("grounding") for p in per_sample]),
         "fact_consistency": _mean([p["metrics"].get("fact_consistency") for p in per_sample]),
@@ -73,6 +83,8 @@ def run_eval(dataset_version_id: str, label: str = "") -> dict[str, Any]:
         "samples_total": len(per_sample),
         "bad_cases": sum(1 for p in per_sample if p["bad_case"]),
     }
+    if judge_block:
+        agg["judge"] = judge_block
     db.execute("UPDATE eval_runs SET status='finished', metrics=?, finished_at=? WHERE id=?",
                (json.dumps(agg, ensure_ascii=False), _now(), run_id))
     return {"run_id": run_id, "metrics": agg, "samples": per_sample}
