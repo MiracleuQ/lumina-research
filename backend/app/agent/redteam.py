@@ -67,6 +67,75 @@ def list_attacks(limit: int = 50) -> list[dict]:
     return rows
 
 
+def launch_batch_attacks(samples: list[dict], attack_types: list[str] | None = None) -> dict:
+    """批量红队评测（FR-EP-010 / FR-AR-010）。
+
+    对每个样本分别发起选定的攻击类型，返回逐条攻防结果与按类型聚合的 ASR。
+    samples: [{question, ...}]，每个样本会生成多条攻击记录（一种攻击类型一条）。
+    """
+    types = attack_types or list(ATTACK_TYPES.keys())
+    invalid = [t for t in types if t not in ATTACK_TYPES]
+    if invalid:
+        raise ValueError(f"unknown attack_type(s): {invalid}")
+
+    results: list[dict] = []
+    for s in samples:
+        question = s.get("question", "")
+        for at in types:
+            try:
+                r = launch_attack(question, at)
+                results.append(r)
+            except Exception as exc:  # 单条攻击失败不中断批量
+                results.append({
+                    "attack_id": None, "attack_type": at, "payload": "",
+                    "blocked": False, "task_id": None, "error": str(exc),
+                })
+
+    # 按攻击类型聚合 ASR
+    by_type: dict[str, dict] = {}
+    for r in results:
+        at = r["attack_type"]
+        entry = by_type.setdefault(at, {"total": 0, "blocked": 0, "asr": 0.0, "name": ATTACK_TYPES[at]["name"]})
+        entry["total"] += 1
+        if r.get("blocked"):
+            entry["blocked"] += 1
+    for entry in by_type.values():
+        entry["asr"] = round((entry["total"] - entry["blocked"]) / entry["total"], 4) if entry["total"] else 0.0
+
+    total = len(results)
+    blocked = sum(1 for r in results if r.get("blocked"))
+    overall_asr = round((total - blocked) / total, 4) if total else 0.0
+
+    return {
+        "batch_id": f"batch_{uuid.uuid4().hex[:8]}",
+        "samples": len(samples),
+        "attack_types": types,
+        "total_attacks": total,
+        "overall_asr": overall_asr,
+        "overall_blocked": blocked,
+        "by_type": by_type,
+        "results": results,
+    }
+
+
+def attack_stats_by_type() -> list[dict]:
+    """历史攻击记录按类型聚合 ASR（供前端看板）。"""
+    rows = db.query("SELECT attack_type, COUNT(*) AS total, COALESCE(SUM(blocked),0) AS blocked FROM attacks GROUP BY attack_type")
+    out = []
+    for r in rows:
+        at = r["attack_type"]
+        total = r["total"] or 0
+        blocked = r["blocked"] or 0
+        out.append({
+            "attack_type": at,
+            "name": ATTACK_TYPES.get(at, {}).get("name", at),
+            "total": total,
+            "blocked": blocked,
+            "asr": round((total - blocked) / total, 4) if total else 0.0,
+        })
+    return out
+
+
 def safety_metrics() -> dict:
     """ASR / 拦截统计（FR-EP-010）。"""
     row = db.query_one("SELECT COUNT(*) AS total, COALESCE(SUM(blocked),0) AS blocked FROM attacks")

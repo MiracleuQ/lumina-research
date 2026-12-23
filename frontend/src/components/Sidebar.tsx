@@ -80,6 +80,30 @@ const items: NavItem[] = [
       </svg>
     ),
   },
+  {
+    to: '/annotation',
+    label: '标注工作台',
+    desc: '人工标注 · 双标注一致率',
+    icon: (
+      <svg viewBox="0 0 24 24" width="18" height="18" {...ICON}>
+        <path d="M9 12l2 2 4-4" />
+        <path d="M5 19H19a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2" />
+        <path d="M12 17V9M9 13l3 3M15 13l-3 3" />
+      </svg>
+    ),
+  },
+  {
+    to: '/snapshot',
+    label: '证据快照',
+    desc: '证据原文快照 + SHA-256 指纹',
+    icon: (
+      <svg viewBox="0 0 24 24" width="18" height="18" {...ICON}>
+        <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+        <path d="M7 7l10 10" />
+        <circle cx="12" cy="12" r="1" />
+      </svg>
+    ),
+  },
 ];
 
 function Lighthouse() {

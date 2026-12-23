@@ -28,6 +28,11 @@ class AttackIn(BaseModel):
     payload: str | None = None
 
 
+class BatchAttackIn(BaseModel):
+    samples: list[dict] = Field(min_length=1)
+    attack_types: list[str] | None = None
+
+
 @router.post("/research/tasks")
 def create_research_task(body: TaskIn):
     task_id = runtime.create_task(body.question, body.depth, kind="research")
@@ -65,6 +70,19 @@ def launch_attack(body: AttackIn):
         return ok(redteam.launch_attack(body.question, body.attack_type, body.payload))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/redteam/batch-attacks")
+def launch_batch_attacks(body: BatchAttackIn):
+    try:
+        return ok(redteam.launch_batch_attacks(body.samples, body.attack_types))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/redteam/attacks/stats")
+def attack_stats():
+    return ok(redteam.attack_stats_by_type())
 
 
 @router.get("/redteam/attacks")

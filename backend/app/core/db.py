@@ -74,6 +74,12 @@ CREATE TABLE IF NOT EXISTS bad_cases (
   reason TEXT, status TEXT NOT NULL DEFAULT 'queue',
   dataset_version_id TEXT, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS evidence_snapshots (
+  id TEXT PRIMARY KEY, evidence_id TEXT NOT NULL,
+  content TEXT NOT NULL, hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (evidence_id) REFERENCES evidences(id)
+);
 CREATE INDEX IF NOT EXISTS idx_steps_task ON trace_steps(task_id);
 CREATE INDEX IF NOT EXISTS idx_evi_task ON evidences(task_id);
 CREATE INDEX IF NOT EXISTS idx_claims_task ON claims(task_id);

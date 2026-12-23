@@ -6,6 +6,8 @@ import RedTeam from './pages/RedTeam';
 import DataPlatform from './pages/DataPlatform';
 import Eval from './pages/Eval';
 import Loop from './pages/Loop';
+import Annotation from './pages/Annotation';
+import Snapshot from './pages/Snapshot';
 
 export default function App() {
   return (
@@ -19,6 +21,8 @@ export default function App() {
           <Route path="/data" element={<DataPlatform />} />
           <Route path="/eval" element={<Eval />} />
           <Route path="/loop" element={<Loop />} />
+          <Route path="/annotation" element={<Annotation />} />
+          <Route path="/snapshot" element={<Snapshot />} />
           <Route path="*" element={<Dashboard />} />
         </Routes>
       </main>

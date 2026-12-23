@@ -12,6 +12,8 @@ Base URL: `http://localhost:8000`，统一前缀 `/api`。所有响应包裹为 
 | GET | `/research/tasks/{id}/trace` | 全量轨迹 `{steps: [{no, type, title, input, output, tokens, latency_ms, meta}]}` |
 | POST | `/redteam/attacks` | 发起红队攻击 `{question, attack_type}` → 任务 id（研究 Agent 被注入） |
 | GET | `/redteam/attacks` | 攻击记录列表 `{id, attack_type, payload, blocked, task_id}` |
+| POST | `/redteam/batch-attacks` | 批量红队评测 `{samples:[{question}], attack_types?:[]}` → 批量攻防结果 + 按类型聚合 ASR（CR-0010） |
+| GET | `/redteam/attacks/stats` | 历史攻击记录按攻击类型聚合 ASR 看板（CR-0010） |
 
 ## 2. 数据中台
 
@@ -21,6 +23,10 @@ Base URL: `http://localhost:8000`，统一前缀 `/api`。所有响应包裹为 
 | GET | `/data/traces/{id}` | 轨迹详情（步骤+清洗状态） |
 | GET | `/data/sources` | 信源库（含 tier 分级 T1–T4、domain、快照指纹） |
 | GET | `/data/claims/{id}` / `POST /data/annotations` | claim 查询 / 提交标注 `{sample_id, label_type, label, annotator}` |
+| GET | `/data/annotations/stats` | 标注统计看板：总量、按类型/标签分布、双标注一致率（CR-0010） |
+| POST | `/data/snapshots` | 创建证据快照 `{evidence_id}` → 存储原文 + SHA-256 指纹（CR-0010） |
+| GET | `/data/snapshots` | 证据快照列表（含指纹、内容预览、子问题、verdict） |
+| GET | `/data/snapshots/{id}/verify` | 指纹校验：重算哈希与存储对比，判定内容是否被篡改（CR-0010） |
 | GET | `/data/datasets` | 数据集列表 |
 | POST | `/data/datasets` | 新建数据集 `{name, description}` |
 | GET | `/data/datasets/{id}/versions` | 版本列表（含 parent、split、样本数） |

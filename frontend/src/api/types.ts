@@ -126,6 +126,27 @@ export interface AttackRecord {
   };
 }
 
+/** 按攻击类型聚合的 ASR（GET /api/redteam/attacks/stats） */
+export interface AttackTypeStats {
+  attack_type: string;
+  name: string;
+  total: number;
+  blocked: number;
+  asr: number;
+}
+
+/** 批量攻击响应（POST /api/redteam/batch-attacks） */
+export interface BatchAttackResult {
+  batch_id: string;
+  samples: number;
+  attack_types: string[];
+  total_attacks: number;
+  overall_asr: number;
+  overall_blocked: number;
+  by_type: Record<string, { total: number; blocked: number; asr: number; name: string }>;
+  results: AttackRecord[];
+}
+
 /* ---------------- 2. 数据中台 ---------------- */
 
 export type Tier = 'T1' | 'T2' | 'T3' | 'T4';
@@ -201,6 +222,28 @@ export interface BadCase {
   dataset_version_id?: string | null;
   created_at?: string;
   question?: string;
+}
+
+/** 证据快照（FR-AR-008 / FR-DP-004） */
+export interface EvidenceSnapshot {
+  id: string;
+  evidence_id: string;
+  hash: string;
+  content_preview?: string;
+  content_len?: number;
+  subquestion?: string;
+  verdict?: string;
+  created_at?: string;
+}
+
+/** 验证快照结果（GET /api/data/snapshots/{id}/verify） */
+export interface SnapshotVerifyResult {
+  id: string;
+  evidence_id: string;
+  stored_hash: string;
+  current_hash: string;
+  match: boolean;
+  content_len: number;
 }
 
 /* ---------------- 3. 评测中台 ---------------- */
@@ -374,6 +417,25 @@ export interface ExperimentResult {
   wins: { a: number; b: number; tie: number };
   conclusion: string;
   note?: string;
+}
+
+/** 标注记录（GET /api/data/annotations） */
+export interface Annotation {
+  id: number;
+  sample_id: string;
+  label_type: string;
+  label: string;
+  annotator: string;
+  created_at: string;
+}
+
+/** 标注统计看板（GET /api/data/annotations/stats，FR-DP-005/006） */
+export interface AnnotationStats {
+  total: number;
+  by_type: Record<string, number>;
+  by_label: Record<string, number>;
+  paired_samples: number;
+  agreement: number | null;
 }
 
 /* ---------------- 4. 数据飞轮 ---------------- */

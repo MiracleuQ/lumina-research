@@ -67,6 +67,11 @@ def annotations():
     return ok(service.list_annotations())
 
 
+@router.get("/annotations/stats")
+def annotation_stats():
+    return ok(service.annotation_stats())
+
+
 @router.get("/datasets")
 def datasets():
     return ok(service.list_datasets())
@@ -101,3 +106,28 @@ def create_version(ds_id: str, body: VersionIn):
 @router.get("/bad-cases")
 def bad_cases():
     return ok(service.list_bad_cases())
+
+
+class SnapshotIn(BaseModel):
+    evidence_id: str
+
+
+@router.post("/snapshots")
+def create_snapshot(body: SnapshotIn):
+    try:
+        return ok(service.create_snapshot(body.evidence_id))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/snapshots")
+def snapshots():
+    return ok(service.list_snapshots())
+
+
+@router.get("/snapshots/{snapshot_id}/verify")
+def verify_snapshot(snapshot_id: str):
+    try:
+        return ok(service.verify_snapshot(snapshot_id))
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
